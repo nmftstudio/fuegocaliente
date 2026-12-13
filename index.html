@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0d0912"><title>Fuego — pasá la llama</title>
+<style>
+:root{--bg:#0d0912;--ink:#f4e9dc;--dim:#a8998f;--ember:#ff7a1a;--blue:#4cc3ff}
+*{box-sizing:border-box;margin:0}html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font-family:ui-rounded,"Trebuchet MS",system-ui,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55;display:none}
+#c{position:fixed;inset:0;width:100%;height:100%}
+.ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:radial-gradient(ellipse at 50% 85%,#3a1406 0,#0d0912 65%)}
+.ov.off{display:none}
+h1{font-size:clamp(44px,14vw,84px);letter-spacing:-.03em;line-height:.9;color:var(--ember);text-shadow:0 0 40px #ff5a0066}
+p{color:var(--dim);max-width:30ch;line-height:1.4}
+button,input{font:inherit;border-radius:999px;border:2px solid var(--ember);padding:14px 26px;background:transparent;color:var(--ink);min-width:220px}
+button.main{background:var(--ember);color:#1b0a00;font-weight:800}
+button:active{transform:scale(.97)}button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+input{text-align:center;text-transform:uppercase;letter-spacing:.35em;font-weight:800}
+#code{font-size:56px;font-weight:900;letter-spacing:.2em;color:var(--ink)}
+#hud{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 22px);text-align:center;font-size:20px;font-weight:700;pointer-events:none;padding:0 20px;text-shadow:0 2px 12px #000}
+#top{position:fixed;top:calc(env(safe-area-inset-top) + 10px);right:12px;display:flex;gap:8px}
+#top button{min-width:0;padding:8px 14px;font-size:14px;border-width:1px;color:var(--dim);border-color:#ffffff33}
+#fx{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+@media (prefers-reduced-motion:reduce){#fx{display:none}}
+</style></head><body>
+<video id="cam" playsinline muted></video><canvas id="c"></canvas><div id="fx"></div>
+<div id="top"><button id="bcam" hidden>Cámara</button></div>
+<div id="hud"></div>
+
+<div class="ov" id="menu">
+  <h1>Fuego</h1>
+  <p>Una llama, dos celulares. Tirala con un movimiento fuerte, atajala antes de que te queme.</p>
+  <button class="main" id="bhost">Crear sala</button>
+  <input id="join" maxlength="4" placeholder="CÓDIGO" autocomplete="off">
+  <button id="bjoin">Unirme</button>
+</div>
+<div class="ov off" id="lobby"><p>Pasale este código al otro jugador</p><div id="code">····</div><p id="lmsg">Esperando que se una…</p></div>
+<div class="ov off" id="over"><h1 id="otitle">💥</h1><p id="otext"></p><button class="main" id="bagain">Revancha</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=s=>document.querySelector(s), cv=$('#c'), g=cv.getContext('2d');
+let W,H,dpr; const rs=()=>{dpr=devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*dpr;cv.height=H*dpr;g.setTransform(dpr,0,0,dpr,0,0)};
+addEventListener('resize',rs);rs();
+
+/* ---------- estado ---------- */
+let peer,conn,isHost=false;
+let st='menu';            // menu | hold | out | wait | incoming | over
+let heat=1,fuse=30,by=-300,anim=null,catchable=false,burnT,lastCatch=0,shake=0;
+const P=[]; const hud=t=>$('#hud').textContent=t;
+const show=id=>['menu','lobby','over'].forEach(k=>$('#'+k).classList.toggle('off',k!==id));
+const HOME=()=>H*.6;
+
+/* ---------- audio y vibración ---------- */
+let ac; const AC=()=>ac||(ac=new (window.AudioContext||window.webkitAudioContext)());
+function noise(d,f0,f1,v,type='bandpass'){try{const a=AC(),n=a.sampleRate*d,b=a.createBuffer(1,n,a.sampleRate),x=b.getChannelData(0);
+ for(let i=0;i<n;i++)x[i]=(Math.random()*2-1)*(1-i/n);const s=a.createBufferSource();s.buffer=b;
+ const f=a.createBiquadFilter();f.type=type;f.frequency.setValueAtTime(f0,a.currentTime);f.frequency.exponentialRampToValueAtTime(f1,a.currentTime+d);
+ const gn=a.createGain();gn.gain.value=v;s.connect(f).connect(gn).connect(a.destination);s.start()}catch(e){}}
+const vib=p=>navigator.vibrate&&navigator.vibrate(p);
+
+/* ---------- animación de la bola ---------- */
+function go(to,dur,ease,cb){anim={f:by,to,t0:performance.now(),d:dur,ease,cb}}
+
+/* ---------- fuego ---------- */
+function spawn(x,y,n,r,burst){const blue=heat>=5;
+ for(let i=0;i<n;i++){const a=Math.random()*6.283,s=burst?2+Math.random()*9:Math.random()*1.2;
+  P.push({x:x+(Math.random()-.5)*r*.8,y:y+(Math.random()-.3)*r*.5,vx:burst?Math.cos(a)*s:(Math.random()-.5)*1.2,vy:burst?Math.sin(a)*s:-1.5-Math.random()*2.5-heat*.15,
+  l:0,life:(burst?40:28)+Math.random()*22,s:r*(.18+Math.random()*.22),h:blue?190:18})}}
+function draw(now){
+ g.globalCompositeOperation='source-over';g.clearRect(0,0,W,H);
+ const vis=['hold','out','incoming'].includes(st), r=44+heat*9;
+ let ox=0,oy=0; if(st==='hold'&&fuse<7){shake=(7-fuse)*1.1;ox=(Math.random()-.5)*shake;oy=(Math.random()-.5)*shake}
+ if(vis){spawn(W/2+ox,by+oy,5,r);
+  const gr=g.createRadialGradient(W/2,by,0,W/2,by,r*2.4);gr.addColorStop(0,heat>=5?'#7fd8ff55':'#ff8a2a55');gr.addColorStop(1,'#0000');g.fillStyle=gr;g.fillRect(0,by-r*3,W,r*6)}
+ g.globalCompositeOperation='lighter';
+ for(let i=P.length-1;i>=0;i--){const p=P[i];p.l++;p.x+=p.vx;p.y+=p.vy;p.vy*=.985;p.s*=.975;
+  if(p.l>p.life){P.splice(i,1);continue}const k=p.l/p.life;
+  g.fillStyle=`hsla(${p.h+k*32},100%,${62-k*30}%,${.55*(1-k)})`;g.beginPath();g.arc(p.x,p.y,Math.max(p.s,.5),0,6.283);g.fill()}
+}
+let last=performance.now();
+function loop(now){const dt=Math.min(.05,(now-last)/1e3);last=now;
+ if(anim){let k=Math.min(1,(now-anim.t0)/anim.d);const e=anim.ease==='in'?k*k:1-(1-k)*(1-k);by=anim.f+(anim.to-anim.f)*e;if(k>=1){const c=anim.cb;anim=null;c&&c()}}
+ else if(st==='hold'||st==='incoming'&&catchable) by=HOME()+Math.sin(now/300)*6;
+ if(st==='hold'){fuse-=dt;if(fuse<=0)explode(true)}
+ draw(now);requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+/* ---------- juego ---------- */
+function startRound(iHold){clearTimeout(burnT);P.length=0;heat=1;catchable=false;show(null);$('#bcam').hidden=false;
+ if(iHold){fuse=26+Math.random()*20;st='hold';by=H+200;go(HOME(),500,'out');hud('¡Tirala! Movete fuerte o deslizá hacia arriba');noise(.4,300,1500,.25)}
+ else{st='wait';by=-300;hud('La tiene el otro… prepará las manos')}}
+function throwBall(power){
+ if(st!=='hold'||performance.now()-lastCatch<700)return;
+ const flight=Math.max(350,1100-power*550-heat*40);
+ conn.send({t:'pass',heat:heat+1,fuse,flight});heat++;st='out';go(-250,350,'in',()=>{st='wait';hud('La tiene el otro…')});
+ noise(.45,400,3200,.35);vib(40);hud('');}
+function onPass(d){heat=d.heat;fuse=d.fuse;st='incoming';catchable=false;by=-300;hud('');
+ go(HOME(),d.flight,'out',()=>{catchable=true;hud('¡Atajala! Sacudí o tocá la pantalla');vib(30);
+  burnT=setTimeout(()=>{if(st==='incoming')explode(true)},Math.max(650,2300-heat*260))});}
+function catchBall(){if(st!=='incoming'||!catchable)return;clearTimeout(burnT);st='hold';lastCatch=performance.now();
+ hud('¡Tirala de vuelta!');noise(.25,200,900,.3);vib(60);}
+function explode(mine){if(st==='over')return;clearTimeout(burnT);if(mine)conn&&conn.send({t:'boom'});
+ const was=st;st='over';spawn(W/2,by>0?by:HOME(),220,120,true);noise(.9,900,60,.9,'lowpass');vib([200,60,200]);hud('');
+ const fx=$('#fx');fx.style.transition='none';fx.style.opacity=.8;requestAnimationFrame(()=>{fx.style.transition='opacity .6s';fx.style.opacity=0});
+ setTimeout(()=>{$('#otitle').textContent=mine?'💥 Te quemaste':'🏆 Ganaste';$('#otext').textContent=mine?'La llama explotó en tus manos.':'La llama explotó del otro lado.';show('over')},900)}
+
+/* ---------- sensores ---------- */
+async function motionPerm(){try{if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission){const r=await DeviceMotionEvent.requestPermission();return r==='granted'}}catch(e){}return true}
+addEventListener('devicemotion',e=>{const a=e.acceleration;let m;
+ if(a&&a.x!=null)m=Math.hypot(a.x,a.y,a.z);else{const b=e.accelerationIncludingGravity||{};m=Math.abs(Math.hypot(b.x||0,b.y||0,b.z||0)-9.8)}
+ if(st==='hold'&&m>14)throwBall(Math.min(1,(m-14)/22));else if(st==='incoming'&&m>9)catchBall()});
+let sy=0;addEventListener('pointerdown',e=>{AC().resume();sy=e.clientY});
+addEventListener('pointerup',e=>{const dy=e.clientY-sy;if(dy<-70)throwBall(.6);else if(Math.abs(dy)<25)catchBall()});
+
+/* ---------- red (WebRTC vía PeerJS) ---------- */
+const ID=c=>'fuegoar-'+c, LET='ABCDEFGHJKMNPQRSTUVWXYZ';
+function wire(c){conn=c;const ready=()=>{if(isHost){conn.send({t:'again'});startRound(true)}};
+ c.on('data',d=>{if(d.t==='pass')onPass(d);else if(d.t==='boom')explode(false);else if(d.t==='again')startRound(false)});
+ c.on('close',()=>{hud('');$('#lmsg').textContent='Se cortó la conexión';st='over';$('#otitle').textContent='Se cortó';$('#otext').textContent='El otro jugador se desconectó.';$('#bagain').hidden=true;show('over')});
+ c.open?ready():c.on('open',ready)}
+function host(){const code=Array.from({length:4},()=>LET[Math.random()*LET.length|0]).join('');
+ peer=new Peer(ID(code));peer.on('open',()=>{$('#code').textContent=code;show('lobby')});
+ peer.on('connection',wire);peer.on('error',e=>{if(e.type==='unavailable-id')host();else $('#lmsg').textContent='Error de conexión: '+e.type})}
+function join(code){peer=new Peer();peer.on('open',()=>{const c=peer.connect(ID(code),{reliable:true});wire(c);$('#lmsg').textContent='Conectando…';$('#code').textContent=code;show('lobby')});
+ peer.on('error',e=>{$('#lmsg').textContent=e.type==='peer-unavailable'?'No existe esa sala. Revisá el código.':'Error: '+e.type})}
+
+$('#bhost').onclick=async()=>{await motionPerm();AC().resume();isHost=true;host()};
+$('#bjoin').onclick=async()=>{const c=$('#join').value.trim().toUpperCase();if(c.length<4){$('#join').focus();return}await motionPerm();AC().resume();isHost=false;join(c)};
+$('#bagain').onclick=()=>{conn.send({t:'again'});startRound(true)};
+$('#bcam').onclick=async()=>{const v=$('#cam');if(v.style.display==='block'){v.srcObject.getTracks().forEach(t=>t.stop());v.style.display='none';return}
+ try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});v.style.display='block';v.play()}catch(e){hud('No pude abrir la cámara')}};
+</script></body></html>
